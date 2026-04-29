@@ -30,9 +30,11 @@ The script will output:
 - SQL statements to create and populate a placenames table
 """
 
+import argparse
 import re
 import sqlite3
 import os
+from collections import Counter
 from dotenv import load_dotenv
 
 stopwords = {
@@ -117,7 +119,28 @@ dotenv_path = os.path.join(os.path.dirname(__file__), '.env')
 load_dotenv(dotenv_path)
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Extract place names from Biblical text."
+    )
+    parser.add_argument(
+        '--sort', choices=['alpha', 'freq'], default='alpha',
+        help='Sort results alphabetically (default) or by frequency descending'
+    )
+    parser.add_argument(
+        '--top', type=int, metavar='N',
+        help='Show only the N most frequent place names'
+    )
+    parser.add_argument(
+        '--no-sql', action='store_true',
+        help='Suppress the SQL output'
+    )
+    return parser.parse_args()
+
+
 def main():
+    args = parse_args()
+
     db_filename = os.getenv('DB_FILENAME')
     table_name = os.getenv('TABLE_NAME')
 
@@ -130,7 +153,7 @@ def main():
         print(f"Error: Invalid TABLE_NAME '{table_name}'")
         return
 
-    placenames = {}
+    placenames = Counter()
 
     try:
         conn = sqlite3.connect(db_filename + '?mode=ro', uri=True)
@@ -156,25 +179,40 @@ def main():
             for v in verses:
                 for place in extract_places(v[4], word):
                     if place not in stopwords and place not in personal_names and len(place) > 1:
-                        placenames[place] = placenames.get(place, 0) + 1
+                        placenames[place] += 1
     finally:
         conn.close()
 
-    sorted_placenames = dict(sorted(placenames.items()))
+    if not placenames:
+        return
 
-    if sorted_placenames:
-        print("\nPlace Names Found (sorted alphabetically):")
-        print("=" * 40)
-        print(f"{'Place Name':<25} {'Occurrences':<10}")
-        print("-" * 40)
-        for place, count in sorted_placenames.items():
-            print(f"{place:<25} {count:<10}")
-        print("-" * 40)
-        print(f"Total unique place names: {len(sorted_placenames)}")
+    # --top N selects by frequency before applying the display sort
+    items = placenames.most_common(args.top) if args.top else list(placenames.items())
 
+    if args.sort == 'freq':
+        display_items = sorted(items, key=lambda x: (-x[1], x[0]))
+    else:
+        display_items = sorted(items)
+
+    name_col = max(len(p) for p, _ in display_items) + 2
+    sep = "-" * (name_col + 12)
+    sort_label = "frequency" if args.sort == "freq" else "alphabetically"
+    top_label = f" (top {args.top})" if args.top else ""
+
+    print(f"\nPlace Names Found (sorted by {sort_label}{top_label}):")
+    print("=" * (name_col + 12))
+    print(f"{'Place Name':<{name_col}} {'Occurrences':<10}")
+    print(sep)
+    for place, count in display_items:
+        print(f"{place:<{name_col}} {count:<10}")
+    print(sep)
+    print(f"Total unique place names: {len(display_items)}")
+
+    if not args.no_sql:
+        all_names = sorted(placenames)
         print("\nCREATE TABLE IF NOT EXISTS placenames (placename text, PRIMARY KEY('placename'));")
         print("DELETE FROM placenames;")
-        placename_list = "'),('".join(sorted_placenames.keys())
+        placename_list = "'),('".join(all_names)
         print(f"INSERT INTO placenames(placename) VALUES ('{placename_list}')")
 
 
